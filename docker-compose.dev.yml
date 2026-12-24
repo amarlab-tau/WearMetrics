@@ -1,0 +1,102 @@
+# ============================================================================================
+#  DEV / DEMO ONLY  ·  docker-compose.dev.yml  ·  FAKE data, DISPOSABLE
+#
+#  Separate Compose project ("wcs-dev") with its own throw-away volume (wcs-dev_pgdata) and
+#  the synthetic demo patients/clinicians. It shares nothing with production, so resetting it
+#  is safe:
+#      docker compose -f docker-compose.dev.yml down -v      # wipe demo data
+#      docker compose -f docker-compose.dev.yml up --build   # fresh demo on http://localhost:8081
+#
+#  Never put real patient data here. No backups are taken.
+# ============================================================================================
+name: wcs-dev
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: wcs
+      POSTGRES_USER: wcs
+      POSTGRES_PASSWORD: dev-only-not-secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wcs -d wcs"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    image: wcs-dev-app:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:dev-only-not-secret@db:5432/wcs
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin-password-123     # demo only
+      COOKIE_SECURE: "true"                  # fine on http://localhost in Chrome/Firefox/Edge
+      # Open Wearables (runs separately). Values come from .env; the key is never written here.
+      OPEN_WEARABLES_BASE_URL: ${OPEN_WEARABLES_BASE_URL:-http://host.docker.internal:8000}
+      OPEN_WEARABLES_API_KEY: ${OPEN_WEARABLES_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8081:8000"
+
+  seed:
+    # One-shot: adds the fake groups, patients and clinicians once the app has migrated the
+    # database. Does nothing if patients already exist. Exists ONLY in this dev file.
+    image: wcs-dev-app:latest      # same image as app (built above)
+    pull_policy: never
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:dev-only-not-secret@db:5432/wcs
+      ADMIN_PASSWORD: admin-password-123
+      DEMO_PASSWORD: demo-clinician-2026
+    command: ["python", "-m", "app.seed"]
+    restart: "no"
+    healthcheck:
+      disable: true   # the image's healthcheck is for the web app
+
+  feed:
+    # Fake "device sync": catches up from each patient's connection date, then checks every 15 min
+    # and adds any new day (yesterday becomes available after midnight UTC). Only ever touches fake
+    # patients (ow.user.is_seed = true). Dev only.
+    image: wcs-dev-app:latest
+    pull_policy: never
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:dev-only-not-secret@db:5432/wcs
+      FEED_INTERVAL_MINUTES: "15"
+    command: ["python", "-m", "app.feed", "--loop"]
+    healthcheck:
+      disable: true
+
+  ow-sync:
+    # Pulls connected patients' data from Open Wearables: "Sync now" jobs, the first sync after
+    # connecting, and a scheduled pull every 6 h. Never touches the fake demo patients.
+    image: wcs-dev-app:latest
+    pull_policy: never
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:dev-only-not-secret@db:5432/wcs
+      OPEN_WEARABLES_BASE_URL: ${OPEN_WEARABLES_BASE_URL:-http://host.docker.internal:8000}
+      OPEN_WEARABLES_API_KEY: ${OPEN_WEARABLES_API_KEY:-}
+      OW_SYNC_INTERVAL_HOURS: "6"
+      OW_HISTORY_DAYS: "90"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "app.ow_sync", "--loop"]
+    healthcheck:
+      disable: true
+
+volumes:
+  pgdata: {}   # normal, disposable volume (removed by `down -v`)

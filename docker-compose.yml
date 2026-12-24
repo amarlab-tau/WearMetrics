@@ -1,0 +1,107 @@
+# ============================================================================================
+#  PRODUCTION  ·  docker-compose.yml  ·  real data
+#
+#  The Postgres data lives in the EXTERNAL volume "wcs_pgdata". Compose never creates or
+#  deletes an external volume, so `docker compose down -v` cannot remove it.
+#  If the volume does not exist yet, `up` stops with:
+#      external volume "wcs_pgdata" not found
+#  -> run ./scripts/init-volume.sh once (see SETUP.md).
+#
+#  Nightly backups are written to ./backups on the host (bind mount, outside Docker volumes).
+#  Schema migrations run automatically when the app container starts (never destructive).
+#  No fake data is ever created here. For the disposable demo use docker-compose.dev.yml.
+# ============================================================================================
+name: wcs
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wcs
+      POSTGRES_USER: wcs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wcs -d wcs"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published to the host: only the app and backup containers can reach the database.
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:${POSTGRES_PASSWORD}@db:5432/wcs
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-15}
+      SESSION_MAX_HOURS: ${SESSION_MAX_HOURS:-12}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      OPEN_WEARABLES_BASE_URL: ${OPEN_WEARABLES_BASE_URL:-}
+      OPEN_WEARABLES_API_KEY: ${OPEN_WEARABLES_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Bound to localhost. Put a TLS-terminating reverse proxy in front.
+      - "127.0.0.1:${APP_PORT:-8080}:8000"
+
+  ow-sync:
+    # Pulls connected patients' data from Open Wearables (Sync now, first sync, every OW_SYNC_INTERVAL_HOURS).
+    build: .
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://wcs:${POSTGRES_PASSWORD}@db:5432/wcs
+      OPEN_WEARABLES_BASE_URL: ${OPEN_WEARABLES_BASE_URL:-}
+      OPEN_WEARABLES_API_KEY: ${OPEN_WEARABLES_API_KEY:-}
+      OW_SYNC_INTERVAL_HOURS: ${OW_SYNC_INTERVAL_HOURS:-6}
+      OW_HISTORY_DAYS: ${OW_HISTORY_DAYS:-90}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "app.ow_sync", "--loop"]
+    healthcheck:
+      disable: true
+
+  backup:
+    # Same major version as the server, so pg_dump/pg_restore are compatible.
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/scripts/backup.sh"]
+    command: ["loop"]
+    environment:
+      PGHOST: db
+      PGUSER: wcs
+      PGDATABASE: wcs
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_DIR: /backups
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}            # daily, container local time (TZ below)
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./backups:/backups                          # host folder, survives anything Docker does
+      - ./scripts/backup.sh:/scripts/backup.sh:ro
+    tmpfs:
+      - /var/lib/postgresql/data   # the image declares this volume; keep it from creating an anonymous one
+    healthcheck:
+      # Unhealthy if no successful backup in the last 26 hours.
+      test: ["CMD-SHELL", "test -n \"$$(find /backups/.last_success -mmin -1560 2>/dev/null)\""]
+      interval: 10m
+      timeout: 5s
+      start_period: 10m
+
+volumes:
+  pgdata:
+    external: true
+    name: wcs_pgdata
