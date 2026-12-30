@@ -43,7 +43,7 @@ Who in your care team can see your data, and what they may do with it, is set by
 
 ## 4. Following each device maker’s terms
 
-&#91;LAB NAME\]’s repository is designed to follow the API data agreement of each device maker it connects to: [Oura](https://cloud.ouraring.com/legal/api-agreement), [Whoop](https://developer.whoop.com/api-terms-of-use/), [Polar](https://www.polar.com/en/legal/polar-api-agreement) and [Garmin](https://developerportal.garmin.com/sites/default/files/Garmin%20Connect%20Developer%20Program%20Agreement.pdf). Every organization that runs the tool must accept and follow those agreements itself. Where one of them is stricter than this policy, the agreement applies.
+&#91;AmarLabs’s repository is designed to follow the API data agreement of each device maker it connects to: [Oura](https://cloud.ouraring.com/legal/api-agreement), [Whoop](https://developer.whoop.com/api-terms-of-use/), [Polar](https://www.polar.com/en/legal/polar-api-agreement) and [Garmin](https://developerportal.garmin.com/sites/default/files/Garmin%20Connect%20Developer%20Program%20Agreement.pdf). Every organization that runs the tool must accept and follow those agreements itself. Where one of them is stricter than this policy, the agreement applies.
 
 The data agreement itself is separate for each use. It is made between you and your clinician or treatment program, for your treatment. Amar Lab is not a party to it.
 
